@@ -1,0 +1,202 @@
+# 导入必备库
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torchvision import datasets, transforms
+from torch.utils.data import DataLoader
+import matplotlib.pyplot as plt
+import os
+import numpy as np
+import ssl
+import shutil
+
+# -------------------------- 关键：解决数据集下载失败问题 --------------------------
+# 1. 跳过SSL证书验证
+ssl._create_default_https_context = ssl._create_unverified_context
+
+# 2. 配置国内镜像源（优先从清华镜像下载）
+os.environ['TORCHVISION_DATASETS_MNIST_URL'] = 'https://mirror.tuna.tsinghua.edu.cn/ossci-datasets/mnist/'
+
+# 3. 定义数据集路径（自动创建，无需手动操作）
+DATA_ROOT = './mnist_data'
+RAW_DIR = os.path.join(DATA_ROOT, 'MNIST', 'raw')
+os.makedirs(RAW_DIR, exist_ok=True)  # 自动创建目录
+
+# 4. 手动下载的数据集文件（如果有，放在当前目录下，代码自动移动到指定路径）
+# 如果你已经下载了4个.gz文件，直接放在代码同级目录，下面会自动处理
+required_files = [
+    'train-images-idx3-ubyte.gz',
+    'train-labels-idx1-ubyte.gz',
+    't10k-images-idx3-ubyte.gz',
+    't10k-labels-idx1-ubyte.gz'
+]
+
+# 检查当前目录是否有手动下载的文件，有则自动移动到RAW_DIR
+for file in required_files:
+    if os.path.exists(file):
+        shutil.move(file, os.path.join(RAW_DIR, file))
+        print(f"已自动移动文件 {file} 到数据集目录")
+
+# -------------------------- 任务(1)：加载并预处理MNIST数据集 --------------------------
+transform = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize((0.1307,), (0.3081,))
+])
+
+# 加载数据集（优先读取本地文件，没有则从镜像源下载）
+try:
+    train_dataset = datasets.MNIST(
+        root=DATA_ROOT,
+        train=True,
+        download=True,
+        transform=transform
+    )
+    test_dataset = datasets.MNIST(
+        root=DATA_ROOT,
+        train=False,
+        download=True,
+        transform=transform
+    )
+    print("数据集加载成功！")
+except Exception as e:
+    print(f"自动下载失败，尝试读取本地手动下载的数据集...")
+    # 若镜像源也下载失败，直接读取本地RAW_DIR中的文件（无需下载）
+    train_dataset = datasets.MNIST(
+        root=DATA_ROOT,
+        train=True,
+        download=False,  # 不下载，直接读本地
+        transform=transform
+    )
+    test_dataset = datasets.MNIST(
+        root=DATA_ROOT,
+        train=False,
+        download=False,
+        transform=transform
+    )
+    print("本地数据集读取成功！")
+
+# 创建数据加载器
+train_loader = DataLoader(train_dataset, batch_size=64, shuffle=True)
+test_loader = DataLoader(test_dataset, batch_size=64, shuffle=False)
+
+print(f"训练集样本数：{len(train_dataset)}")
+print(f"测试集样本数：{len(test_dataset)}")
+
+
+# -------------------------- 任务(2)：构建多层神经网络 --------------------------
+class DigitRecognitionModel(nn.Module):
+    def __init__(self):
+        super(DigitRecognitionModel, self).__init__()
+        self.flatten = nn.Flatten()
+        self.hidden1 = nn.Linear(784, 256)
+        self.hidden2 = nn.Linear(256, 128)
+        self.output = nn.Linear(128, 10)
+        self.relu = nn.ReLU()
+
+    def forward(self, x):
+        x = self.flatten(x)
+        x = self.relu(self.hidden1(x))
+        x = self.relu(self.hidden2(x))
+        x = self.output(x)
+        return x
+
+
+model = DigitRecognitionModel()
+print("\n模型构建完成！")
+print(model)
+
+# -------------------------- 任务(3)：选择优化器和损失函数 --------------------------
+criterion = nn.CrossEntropyLoss()
+optimizer = optim.Adam(model.parameters(), lr=0.001)
+
+# -------------------------- 任务(4)：训练模型 --------------------------
+epochs = 5
+train_losses = []
+train_accs = []
+val_losses = []
+val_accs = []
+
+for epoch in range(epochs):
+    # 训练阶段
+    model.train()
+    train_loss = 0.0
+    correct_train = 0
+    total_train = 0
+
+    for images, labels in train_loader:
+        outputs = model(images)
+        loss = criterion(outputs, labels)
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        train_loss += loss.item() * images.size(0)
+        _, predicted = torch.max(outputs.data, 1)
+        total_train += labels.size(0)
+        correct_train += (predicted == labels).sum().item()
+
+    avg_train_loss = train_loss / len(train_loader.dataset)
+    train_acc = correct_train / total_train
+    train_losses.append(avg_train_loss)
+    train_accs.append(train_acc)
+
+    # 验证阶段
+    model.eval()
+    val_loss = 0.0
+    correct_val = 0
+    total_val = 0
+
+    with torch.no_grad():
+        for images, labels in test_loader:
+            outputs = model(images)
+            loss = criterion(outputs, labels)
+
+            val_loss += loss.item() * images.size(0)
+            _, predicted = torch.max(outputs.data, 1)
+            total_val += labels.size(0)
+            correct_val += (predicted == labels).sum().item()
+
+    avg_val_loss = val_loss / len(test_loader.dataset)
+    val_acc = correct_val / total_val
+    val_losses.append(avg_val_loss)
+    val_accs.append(val_acc)
+
+    print(f"\nEpoch {epoch + 1}/{epochs}")
+    print(f"训练集损失值: {avg_train_loss:.4f} | 准确率: {train_acc:.4f}")
+    print(f"测试集损失值: {avg_val_loss:.4f} | 准确率: {val_acc:.4f}")
+
+print("\n模型训练完成！")
+
+# -------------------------- 任务(5)：保存模型 --------------------------
+model_save_path = "digit_recognition_model.pt"
+torch.save(model.state_dict(), model_save_path)
+print(f"模型已保存至：{model_save_path}")
+
+# -------------------------- 任务(6)：加载模型并预测 --------------------------
+# 加载模型
+loaded_model = DigitRecognitionModel()
+loaded_model.load_state_dict(torch.load(model_save_path))
+loaded_model.eval()
+print("\n模型加载完成，开始预测示例图片！")
+
+# 从测试集中取10张图片演示预测（无需额外准备测试图）
+test_images, test_labels = next(iter(test_loader))
+plt.rcParams['font.sans-serif'] = ['SimHei']  # 支持中文
+plt.figure(figsize=(12, 6))
+
+for i in range(10):
+    img = test_images[i].unsqueeze(0)
+    with torch.no_grad():
+        output = loaded_model(img)
+        predicted = torch.argmax(output).item()
+        confidence = torch.softmax(output, dim=1)[0][predicted].item() * 100
+
+    # 显示图片
+    plt.subplot(2, 5, i + 1)
+    plt.imshow(test_images[i].squeeze().numpy(), cmap='gray')
+    plt.title(f'真实: {test_labels[i].item()}\n预测: {predicted} ({confidence:.1f}%)')
+    plt.axis('off')
+
+plt.tight_layout()
+plt.show()
